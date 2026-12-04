@@ -14,18 +14,18 @@ import {
   managedDeploymentRegionEnv,
 } from "./managed-deployment-contract";
 
-function kubeconfigWithServer(server: string): string {
+function kubeconfigWithServer(server: string, clusterName = "cluster"): string {
   return [
     "apiVersion: v1",
     "current-context: ctx",
     "clusters:",
-    "  - name: cluster",
+    `  - name: ${clusterName}`,
     "    cluster:",
     `      server: ${server}`,
     "contexts:",
     "  - name: ctx",
     "    context:",
-    "      cluster: cluster",
+    `      cluster: ${clusterName}`,
   ].join("\n");
 }
 
@@ -143,6 +143,19 @@ describe("managed deployment region env", () => {
         kubeconfigWithServer("https://kubernetes.default.svc.cluster.local:443")
       )
     ).toEqual({});
+    expect(
+      managedDeploymentRegionEnv(
+        kubeconfigWithServer("https://10.96.0.1:443", "local")
+      )
+    ).toEqual({});
+    expect(
+      managedDeploymentRegionEnv(
+        kubeconfigWithServer("https://10.96.0.1:443", "bja.sealos.run")
+      )
+    ).toEqual({
+      SEALOS_REGION: "https://bja.sealos.run",
+      SEALAI_TEMPLATE_API_URL: "https://template.bja.sealos.run",
+    });
   });
 
   it("returns no env for empty or invalid kubeconfigs", () => {

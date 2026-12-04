@@ -50,6 +50,8 @@ const FAILURE_MESSAGES = {
     "Deployment exceeded the maximum run time. Redeploy; if the problem continues, contact support.",
   "never-started":
     "Deployment could not start. Redeploy; if the problem continues, contact support.",
+  "session-expired":
+    "Your Sealos session expired while this deployment was running. Reload or re-open the app, then redeploy.",
   "runner-error":
     "Deployment stopped because of an internal error. Copy the Task ID and contact support.",
   cancelled: "Deployment was cancelled.",

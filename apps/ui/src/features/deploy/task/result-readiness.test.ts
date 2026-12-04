@@ -19,7 +19,14 @@ afterEach(() => {
   probeFetch.mockClear();
 });
 
+const { attachedDeployFailureDetails, attachedDeployFailureReason } =
+  requireModule("./failure-details") as typeof import("./failure-details");
+const { AccessEndpointHttpError } = requireModule(
+  "./managed-public-probe"
+) as typeof import("./managed-public-probe");
 const {
+  isResultReadinessTerminalError,
+  isUnauthorizedApiError,
   observeDeploymentResultCardReadiness,
   resultReadinessForPresentation,
   waitingForResultObservationStatus,
@@ -551,4 +558,67 @@ it("keeps the Ingress label when no AP of the task knows the host", async () => 
 
   expect(observed.running).toBe(true);
   expect(observed.card.resultRef).toMatchObject({ label: "Web address" });
+});
+
+it("fails terminally with session-expired when cluster API returns HTTP 401", async () => {
+  fetcher.mockRejectedValueOnce(new Error("API 401: Unauthorized"));
+
+  let caught: unknown;
+  try {
+    await observeDeploymentResultCardReadiness({
+      card: {
+        events: [],
+        id: "AP:ns-demo:demo-api",
+        required: true,
+        resultRef: {
+          kind: "AP",
+          name: "demo-api",
+          namespace: "ns-demo",
+        },
+        status: "creating",
+        title: "demo-api",
+      },
+      kubeconfig: "kubeconfig",
+    });
+  } catch (error) {
+    caught = error;
+  }
+
+  expect(isUnauthorizedApiError(caught)).toBe(true);
+  expect(isResultReadinessTerminalError(caught)).toBe(true);
+  expect(attachedDeployFailureReason(caught)).toBe("session-expired");
+  expect(attachedDeployFailureDetails(caught)).toEqual({
+    httpStatus: 401,
+    reason: "session-expired",
+    stage: "readiness",
+  });
+});
+
+it("does not treat a deployed public endpoint returning HTTP 401 as session-expired", async () => {
+  globalThis.fetch = mock(() =>
+    Promise.resolve(new Response(null, { status: 401 }))
+  ) as unknown as typeof fetch;
+
+  const observed = await observeDeploymentResultCardReadiness({
+    allowedDomain: "example.sealos.run",
+    card: {
+      events: [],
+      id: "TemplatePublicAccess:ns-demo:demo:https://demo.example.sealos.run",
+      required: true,
+      resultRef: {
+        kind: "TemplatePublicAccess",
+        name: "demo",
+        namespace: "ns-demo",
+        url: "https://demo.example.sealos.run",
+      },
+      status: "creating",
+      title: "Public domain",
+    },
+    deadlineAtMs: Date.now() + 10_000,
+    kubeconfig: "unused",
+  });
+
+  expect(observed.status).toBe("unknown");
+  expect(observed.running).toBe(false);
+  expect(isUnauthorizedApiError(new AccessEndpointHttpError(401))).toBe(false);
 });

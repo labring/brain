@@ -22,6 +22,7 @@ import {
 } from "@/lib/devbox/client";
 import { getDevboxDefaultImage } from "@/lib/devbox/config";
 import type { DevboxInfo } from "@/lib/devbox/types";
+import { stableKubeconfigIdentity } from "@/lib/kubeconfig-stable-identity";
 import { recordChatDevboxActivity } from "./lifecycle-registration";
 
 const DEVBOX_NAME_PREFIX = "sealai-chat";
@@ -133,7 +134,10 @@ export function normalizeKubeconfig(kubeconfig: string): string {
 }
 
 export function hashKubeconfigForDevbox(kubeconfig: string): string {
-  return createHash("sha256").update(kubeconfig).digest("hex").slice(0, 32);
+  return createHash("sha256")
+    .update(stableKubeconfigIdentity(kubeconfig))
+    .digest("hex")
+    .slice(0, 32);
 }
 
 function hashRuntimeIdentity(kubeconfig: string, namespace: string): string {

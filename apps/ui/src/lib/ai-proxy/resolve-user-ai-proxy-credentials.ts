@@ -1,5 +1,10 @@
 import "server-only";
 
+import {
+  hasActiveKubeconfigCluster,
+  routingDomainFromEnv,
+} from "@/lib/kubeconfig-routing-domain";
+
 import { fetchOrCreateAiProxyToken } from "./create-token";
 import { aiProxyOpenAiBaseUrl } from "./endpoints";
 import { clusterHostnameFromKubeconfigText } from "./kubeconfig-hostname";
@@ -40,9 +45,11 @@ export async function resolveUserAiProxyCredentials(options: {
     return { ok: false, reason: "missing-kubeconfig", status: 400 };
   }
 
-  const clusterHostname = clusterHostnameFromKubeconfigText(
-    options.kubeconfigText
-  );
+  const clusterHostname =
+    clusterHostnameFromKubeconfigText(options.kubeconfigText) ??
+    (hasActiveKubeconfigCluster(options.kubeconfigText)
+      ? routingDomainFromEnv() || null
+      : null);
   if (!clusterHostname) {
     return { ok: false, reason: "invalid-kubeconfig", status: 400 };
   }

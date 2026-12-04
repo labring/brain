@@ -57,7 +57,10 @@ import {
 import { getDevboxDefaultImage } from "@/lib/devbox/config";
 import type { DevboxInfo } from "@/lib/devbox/types";
 import { kubeconfigBearerHeader } from "@/lib/kubeconfig-header";
-import { routingDomainFromKubeconfig } from "@/lib/kubeconfig-routing-domain";
+import {
+  routingDomainFromEnv,
+  routingDomainFromKubeconfig,
+} from "@/lib/kubeconfig-routing-domain";
 import {
   createProject,
   createProjectWithDerivedDisplayName,
@@ -91,6 +94,11 @@ import { resolveGithubTokenForDeploymentTask } from "./credential-binding";
 import { resultResourceCardsFromArtifactSummary } from "./direct-timeline";
 import { isDeployTaskAbortError } from "./engine/errors";
 import type { DeployTaskHandle } from "./engine/handle";
+import {
+  getActiveDeployTaskEncodedKubeconfig,
+  getActiveDeployTaskKubeconfig,
+  seedActiveDeployTaskKubeconfig,
+} from "./engine/runtime";
 import {
   attachDeployFailureDetails,
   attachedDeployFailureDetails,
@@ -147,6 +155,7 @@ import {
   type DeploymentResultApCandidate,
   deploymentResultApCandidates,
   isResultReadinessTerminalError,
+  isUnauthorizedApiError,
   observeDeploymentResultCardReadiness,
   resultReadinessLabel,
   waitingForResultObservationStatus,
@@ -507,7 +516,7 @@ function nestedStringValue(
 function apUserDomain(kubeconfig: string): string {
   return (
     compactEnvValue(process.env.AP_USER_DOMAIN) ??
-    routingDomainFromKubeconfig(kubeconfig)
+    (routingDomainFromKubeconfig(kubeconfig) || routingDomainFromEnv())
   );
 }
 
@@ -984,6 +993,7 @@ async function observeResultCardBeforeDeadline(input: {
     });
     return await observeResultCardReadiness({
       ...input,
+      kubeconfig: getActiveDeployTaskKubeconfig(input.taskId, input.kubeconfig),
       signal,
     });
   } catch (error) {
@@ -1254,7 +1264,37 @@ async function runWithDeployFailureDetails<T>(
   }
 }
 
+function unauthorizedHttpStatusDetails(
+  error: unknown
+): { httpStatus: 401 } | Record<string, never> {
+  return isUnauthorizedApiError(error) ? { httpStatus: 401 } : {};
+}
+
+function resolveRunnerFailureReason(input: {
+  attachedReason: DeployTaskFailureReason | null;
+  latestTask: DeployTaskRow;
+  rawMessage: string;
+  unauthorizedApi: boolean;
+}): DeployTaskFailureReason | null {
+  if (input.attachedReason != null) {
+    return input.attachedReason;
+  }
+  if (input.unauthorizedApi) {
+    return "session-expired";
+  }
+  if (input.latestTask.runner.kind === "ai") {
+    return aiFailureReason(input.rawMessage) ?? "unknown";
+  }
+  return null;
+}
+
 function applyFailureReason(error: unknown): DeployTaskFailureReason {
+  if (
+    attachedDeployFailureReason(error) === "session-expired" ||
+    isUnauthorizedApiError(error)
+  ) {
+    return "session-expired";
+  }
   const message = error instanceof Error ? error.message : String(error);
   // This classifier runs only on the provider/Kubernetes apply boundary, not
   // arbitrary AI/Gateway output (ADR 0042).
@@ -2538,6 +2578,63 @@ function assertArtifactOperationalIdentifiers(
   }
 }
 
+async function discoverTemplateReadinessAndEntries(input: {
+  artifact: DeploymentArtifact;
+  kubeconfig: string;
+  namespace: string;
+  readinessDeadlineAtMs: number;
+  resources: NonNullable<DeploymentTemplateInstanceArtifact["resources"]>;
+  taskId: string;
+}): Promise<{
+  templateEntries: DeploymentTemplateEntryUrls | undefined;
+  templatePublicAccessCards: DeploymentResultResourceCard[];
+}> {
+  const discoverySignal = deploymentOperationSignal({
+    deadlineAtMs: input.readinessDeadlineAtMs,
+    reason: "readiness-timeout",
+    stage: "readiness",
+    taskId: input.taskId,
+  });
+  try {
+    const discoveryKubeconfig = getActiveDeployTaskKubeconfig(
+      input.taskId,
+      input.kubeconfig
+    );
+    const templatePublicAccessCards = await templateProviderPublicAccessCards({
+      kubeconfig: discoveryKubeconfig,
+      namespace: input.namespace,
+      resources: input.resources,
+      signal: discoverySignal,
+    });
+    // The provider rendered the documents, so the Template Entries are
+    // read back off the cluster once the Ingresses exist (ADR 0081).
+    const templateEntries = await templateProviderTemplateEntries({
+      ...templateProviderEntryContext(input.artifact),
+      kubeconfig: discoveryKubeconfig,
+      namespace: input.namespace,
+      resources: input.resources,
+      routingDomain: apUserDomain(discoveryKubeconfig),
+      signal: discoverySignal,
+    });
+    return { templateEntries, templatePublicAccessCards };
+  } catch (error) {
+    throwIfDeploymentOperationAborted({
+      deadlineAtMs: input.readinessDeadlineAtMs,
+      reason: "readiness-timeout",
+      signal: discoverySignal,
+      stage: "readiness",
+      taskId: input.taskId,
+    });
+    throw withDeployFailureDetails(error, {
+      ...unauthorizedHttpStatusDetails(error),
+      ...(isUnauthorizedApiError(error)
+        ? { reason: "session-expired" as const }
+        : {}),
+      stage: "readiness",
+    });
+  }
+}
+
 async function completeTaskWithArtifact(input: {
   artifact: DeploymentArtifact;
   artifactSummaryExtras?: Partial<DeployTaskArtifactSummary>;
@@ -2591,7 +2688,10 @@ async function completeTaskWithArtifact(input: {
     applied = await applyDeploymentArtifact({
       artifact: input.artifact,
       githubToken: input.githubToken,
-      kubeconfig: input.kubeconfig,
+      kubeconfig: getActiveDeployTaskKubeconfig(
+        input.task.id,
+        input.kubeconfig
+      ),
       signal: applySignal,
       task: input.task,
     });
@@ -2604,6 +2704,7 @@ async function completeTaskWithArtifact(input: {
     });
     throw withDeployFailureDetails(error, {
       artifactKind: input.artifact.kind,
+      ...unauthorizedHttpStatusDetails(error),
       reason: applyFailureReason(error),
       resourceCount:
         "resources" in input.artifact && Array.isArray(input.artifact.resources)
@@ -2661,39 +2762,16 @@ async function completeTaskWithArtifact(input: {
   let templatePublicAccessCards: DeploymentResultResourceCard[] = [];
   let templateEntries = applied.templateEntries;
   if (applied.templateProviderResources !== undefined) {
-    const discoverySignal = deploymentOperationSignal({
-      deadlineAtMs: readinessDeadlineAtMs,
-      reason: "readiness-timeout",
-      stage: "readiness",
+    const discovered = await discoverTemplateReadinessAndEntries({
+      artifact: input.artifact,
+      kubeconfig: input.kubeconfig,
+      namespace: input.task.namespace,
+      readinessDeadlineAtMs,
+      resources: applied.templateProviderResources,
       taskId: input.task.id,
     });
-    try {
-      templatePublicAccessCards = await templateProviderPublicAccessCards({
-        kubeconfig: input.kubeconfig,
-        namespace: input.task.namespace,
-        resources: applied.templateProviderResources,
-        signal: discoverySignal,
-      });
-      // The provider rendered the documents, so the Template Entries are
-      // read back off the cluster once the Ingresses exist (ADR 0081).
-      templateEntries = await templateProviderTemplateEntries({
-        ...templateProviderEntryContext(input.artifact),
-        kubeconfig: input.kubeconfig,
-        namespace: input.task.namespace,
-        resources: applied.templateProviderResources,
-        routingDomain: apUserDomain(input.kubeconfig),
-        signal: discoverySignal,
-      });
-    } catch (error) {
-      throwIfDeploymentOperationAborted({
-        deadlineAtMs: readinessDeadlineAtMs,
-        reason: "readiness-timeout",
-        signal: discoverySignal,
-        stage: "readiness",
-        taskId: input.task.id,
-      });
-      throw withDeployFailureDetails(error, { stage: "readiness" });
-    }
+    templatePublicAccessCards = discovered.templatePublicAccessCards;
+    templateEntries = discovered.templateEntries;
   }
 
   const resultCards = [
@@ -2752,16 +2830,20 @@ async function completeTaskWithArtifact(input: {
   // Entry is headed by the App Listening Port it reaches, as an Ingress host
   // is, when an AP of the task observed that address.
   const apCandidates = deploymentResultApCandidates(resultCards);
+  const finalizeKubeconfig = getActiveDeployTaskKubeconfig(
+    input.task.id,
+    input.kubeconfig
+  );
   const primaryEntryUrl = await resolveDeploymentSuccessOpenUrl({
     candidates: apCandidates,
-    kubeconfig: input.kubeconfig,
+    kubeconfig: finalizeKubeconfig,
   });
   const templateOpenEntryLabel =
     templateEntries?.open === undefined
       ? undefined
       : await accessEndpointPortLabelForUrl({
           candidates: apCandidates,
-          kubeconfig: input.kubeconfig,
+          kubeconfig: finalizeKubeconfig,
           url: templateEntries.open,
         });
   await updateDeployTaskTimeline(input.task.id, {
@@ -3227,7 +3309,10 @@ async function runTemplateDeploymentTask(input: {
     // created resources (ADR 0037); see templateCleanupAllowed.
     if (templateCleanupAllowed(error, { identityFreshlyAllocated })) {
       await cleanupFailedTemplateDeployment({
-        encodedKubeconfig: input.encodedKubeconfig,
+        encodedKubeconfig: getActiveDeployTaskEncodedKubeconfig(
+          input.task.id,
+          input.encodedKubeconfig
+        ),
         instanceName,
         projectId: input.projectId,
         task: input.task,
@@ -3991,7 +4076,10 @@ async function runManagedDeploymentLifecycleCore(input: {
             ? [{ name: resource.name, namespace: input.task.namespace }]
             : []
         ),
-        kubeconfig: input.kubeconfig,
+        kubeconfig: getActiveDeployTaskKubeconfig(
+          input.task.id,
+          input.kubeconfig
+        ),
       });
       await updateDeployTaskTimeline(input.task.id, {
         update: (timeline) => {
@@ -4601,6 +4689,10 @@ export async function runDeployTask(
 
   try {
     const kubeconfig = requireKubeconfig(input);
+    seedActiveDeployTaskKubeconfig(task.id, {
+      encodedKubeconfig: input.encodedKubeconfig,
+      kubeconfig,
+    });
     const target = await resolveDeploymentTaskTarget(task);
     if (
       task.projectId?.trim() !== target.projectId ||
@@ -4736,13 +4828,19 @@ async function resolveDeployTaskRunFailure(input: {
   const message = scrubSensitiveText(rawMessage, sensitiveValues);
 
   const surfacesRaw = deployRunnerSurfacesRawFailure(latestTask.runner);
-  const attachedDetails = attachedDeployFailureDetails(error);
+  const unauthorizedApi = isUnauthorizedApiError(error);
+  const attachedDetailsRaw = attachedDeployFailureDetails(error);
+  const attachedDetails =
+    unauthorizedApi && attachedDetailsRaw.httpStatus == null
+      ? { ...attachedDetailsRaw, httpStatus: 401 }
+      : attachedDetailsRaw;
   const attachedReason = attachedDeployFailureReason(error);
-  const runnerReasonCode =
-    attachedReason ??
-    (latestTask.runner.kind === "ai"
-      ? (aiFailureReason(rawMessage) ?? "unknown")
-      : null);
+  const runnerReasonCode = resolveRunnerFailureReason({
+    attachedReason,
+    latestTask,
+    rawMessage,
+    unauthorizedApi,
+  });
   // A suspended workspace or an unschedulable pod only ever looks like a
   // stall from here; the billing reverse-check names the wall (E1/E2).
   const billing = await judgeDeployBillingFailure({

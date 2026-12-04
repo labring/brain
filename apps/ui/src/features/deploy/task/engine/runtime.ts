@@ -24,9 +24,12 @@ class DeployTaskShutdownError extends Error {
 
 interface DeployTaskActiveRun {
   controller: AbortController;
+  currentEncodedKubeconfig?: string;
+  currentKubeconfig?: string;
   deadlineTimer: ReturnType<typeof setTimeout>;
   handle: DeployTaskHandle | null;
   leaseEpoch: number;
+  namespace: string;
   renewTimer: ReturnType<typeof setInterval>;
   taskId: string;
 }
@@ -177,6 +180,84 @@ export function getActiveDeployTaskHandle(
 ): DeployTaskHandle | null {
   const runtime = globalRuntime.__sealaiDeployTaskEngineRuntime;
   return runtime?.activeRuns.get(taskId)?.handle ?? null;
+}
+
+/**
+ * Seeds the in-memory credential cache for a newly started run when it has not
+ * yet received a fresher credential from an incoming API request.
+ */
+export function seedActiveDeployTaskKubeconfig(
+  taskId: string,
+  credentials: {
+    encodedKubeconfig?: string;
+    kubeconfig?: string;
+  }
+): void {
+  const runtime = globalRuntime.__sealaiDeployTaskEngineRuntime;
+  const run = runtime?.activeRuns.get(taskId);
+  if (run == null || run.controller.signal.aborted) {
+    return;
+  }
+  const kubeconfig = credentials.kubeconfig?.trim() ?? "";
+  const encodedKubeconfig = credentials.encodedKubeconfig?.trim() ?? "";
+  if (run.currentKubeconfig == null && kubeconfig !== "") {
+    run.currentKubeconfig = kubeconfig;
+  }
+  if (run.currentEncodedKubeconfig == null && encodedKubeconfig !== "") {
+    run.currentEncodedKubeconfig = encodedKubeconfig;
+  }
+}
+
+/**
+ * Updates in-memory credentials for all active runs in a verified namespace
+ * when the user's browser session sends a newly rotated short-lived kubeconfig.
+ */
+export function refreshActiveDeployTaskKubeconfigForNamespace(input: {
+  encodedKubeconfig?: string;
+  kubeconfig?: string;
+  namespace: string;
+}): number {
+  const runtime = globalRuntime.__sealaiDeployTaskEngineRuntime;
+  const targetNamespace = input.namespace.trim();
+  const kubeconfig = input.kubeconfig?.trim() ?? "";
+  const encodedKubeconfig = input.encodedKubeconfig?.trim() ?? "";
+  if (
+    runtime == null ||
+    targetNamespace === "" ||
+    (kubeconfig === "" && encodedKubeconfig === "")
+  ) {
+    return 0;
+  }
+  let updated = 0;
+  for (const run of runtime.activeRuns.values()) {
+    if (run.namespace !== targetNamespace || run.controller.signal.aborted) {
+      continue;
+    }
+    if (kubeconfig !== "") {
+      run.currentKubeconfig = kubeconfig;
+    }
+    if (encodedKubeconfig !== "") {
+      run.currentEncodedKubeconfig = encodedKubeconfig;
+    }
+    updated += 1;
+  }
+  return updated;
+}
+
+export function getActiveDeployTaskKubeconfig(
+  taskId: string,
+  fallback: string
+): string {
+  const runtime = globalRuntime.__sealaiDeployTaskEngineRuntime;
+  return runtime?.activeRuns.get(taskId)?.currentKubeconfig ?? fallback;
+}
+
+export function getActiveDeployTaskEncodedKubeconfig(
+  taskId: string,
+  fallback: string
+): string {
+  const runtime = globalRuntime.__sealaiDeployTaskEngineRuntime;
+  return runtime?.activeRuns.get(taskId)?.currentEncodedKubeconfig ?? fallback;
 }
 
 /**
@@ -348,6 +429,7 @@ export function launchDeployTaskRun(
     deadlineTimer,
     handle,
     leaseEpoch: input.claim.leaseEpoch,
+    namespace: input.claim.namespace,
     renewTimer,
     taskId: input.claim.taskId,
   };

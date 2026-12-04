@@ -9,6 +9,7 @@ mock.module("./lifecycle-registration", () => ({
 const {
   bootstrapChatDevboxIfNeeded,
   getChatDevboxSkillsSnapshot,
+  hashKubeconfigForDevbox,
   warmChatDevboxSkills,
 } = await import("./chat-runtime");
 
@@ -281,4 +282,40 @@ test("Devbox readiness polling stops while sleeping when the tool call aborts", 
       process.env.DEVBOX_TOKEN = originalToken;
     }
   }
+});
+
+test("hashKubeconfigForDevbox stays stable across SA JWT rotations", () => {
+  const makeKubeconfig = (token: string) => `
+apiVersion: v1
+kind: Config
+current-context: ns-alice
+clusters:
+  - name: bja.sealos.run
+    cluster:
+      server: https://10.96.0.1:443
+contexts:
+  - name: ns-alice
+    context:
+      cluster: bja.sealos.run
+      namespace: ns-alice
+      user: alice
+users:
+  - name: alice
+    user:
+      token: ${token}
+`;
+
+  assert.equal(
+    hashKubeconfigForDevbox(makeKubeconfig("jwt-1")),
+    hashKubeconfigForDevbox(makeKubeconfig("jwt-2"))
+  );
+  assert.notEqual(
+    hashKubeconfigForDevbox(makeKubeconfig("jwt-1")),
+    hashKubeconfigForDevbox(
+      makeKubeconfig("jwt-1").replace(
+        "namespace: ns-alice",
+        "namespace: ns-bob"
+      )
+    )
+  );
 });
