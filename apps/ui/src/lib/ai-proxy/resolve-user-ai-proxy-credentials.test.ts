@@ -13,8 +13,10 @@ const requireModule = createRequire(import.meta.url);
 const originalFetch = globalThis.fetch;
 const ENV_KEYS = [
   "AI_PROXY_TOKEN_NAME",
+  "BILLING_LOCAL_REGION_DOMAIN",
   "DEV_OPENAI_API_BASE_URL",
   "DEV_OPENAI_API_KEY",
+  "SEALOS_CLOUD_DOMAIN",
   "SYSTEM_OPENAI_API_BASE_URL",
   "SYSTEM_OPENAI_API_KEY",
 ] as const;
@@ -31,18 +33,21 @@ const { resolveChatOpenAiConnection } = requireModule(
   "@/features/chat/ai-proxy/resolve-chat-open-ai-connection"
 ) as typeof import("@/features/chat/ai-proxy/resolve-chat-open-ai-connection");
 
-function kubeconfig(clusterHostname = "test.sealos.io"): string {
+function kubeconfig(
+  clusterHostname = "test.sealos.io",
+  clusterName = "test-cluster"
+): string {
   return [
     "apiVersion: v1",
     "current-context: test-context",
     "clusters:",
-    "  - name: test-cluster",
+    `  - name: ${clusterName}`,
     "    cluster:",
     `      server: https://${clusterHostname}:6443`,
     "contexts:",
     "  - name: test-context",
     "    context:",
-    "      cluster: test-cluster",
+    `      cluster: ${clusterName}`,
   ].join("\n");
 }
 
@@ -157,6 +162,71 @@ describe("user AI Proxy credentials", () => {
       reason: "token-request-failed",
       status: 429,
       upstreamBodyText: "quota exceeded",
+    });
+  });
+
+  it("derives cluster hostname from cluster.name for in-cluster servers and strips api. prefix", async () => {
+    installFetchResponse({
+      body: JSON.stringify({ key: "user-key" }),
+      status: 200,
+    });
+
+    await expect(
+      resolveUserAiProxyCredentials({
+        encodedKubeconfig: "encoded-kubeconfig",
+        kubeconfigText: kubeconfig("10.96.0.1", "bja.sealos.run"),
+      })
+    ).resolves.toEqual({
+      credentials: {
+        apiKey: "user-key",
+        baseUrl: "https://aiproxy.bja.sealos.run/v1",
+      },
+      ok: true,
+    });
+
+    await expect(
+      resolveUserAiProxyCredentials({
+        encodedKubeconfig: "encoded-kubeconfig",
+        kubeconfigText: kubeconfig("api.bja.sealos.run", "local"),
+      })
+    ).resolves.toEqual({
+      credentials: {
+        apiKey: "user-key",
+        baseUrl: "https://aiproxy.bja.sealos.run/v1",
+      },
+      ok: true,
+    });
+  });
+
+  it("falls back to BILLING_LOCAL_REGION_DOMAIN for valid in-cluster kubeconfigs without rejecting unparseable input", async () => {
+    process.env.BILLING_LOCAL_REGION_DOMAIN = "bja.sealos.run";
+    installFetchResponse({
+      body: JSON.stringify({ key: "user-key" }),
+      status: 200,
+    });
+
+    await expect(
+      resolveUserAiProxyCredentials({
+        encodedKubeconfig: "encoded-kubeconfig",
+        kubeconfigText: kubeconfig("10.96.0.1", "local"),
+      })
+    ).resolves.toEqual({
+      credentials: {
+        apiKey: "user-key",
+        baseUrl: "https://aiproxy.bja.sealos.run/v1",
+      },
+      ok: true,
+    });
+
+    await expect(
+      resolveUserAiProxyCredentials({
+        encodedKubeconfig: "encoded-kubeconfig",
+        kubeconfigText: "not: [valid",
+      })
+    ).resolves.toEqual({
+      ok: false,
+      reason: "invalid-kubeconfig",
+      status: 400,
     });
   });
 });

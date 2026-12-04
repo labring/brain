@@ -10,6 +10,10 @@ import {
   apNetworkViewFromProductView,
 } from "./ap-network-view";
 import {
+  attachDeployFailureDetails,
+  attachedDeployFailureReason,
+} from "./failure-details";
+import {
   AccessEndpointHttpError,
   probeManagedPublicUrl,
 } from "./managed-public-probe";
@@ -265,11 +269,22 @@ export function resultReadinessLabel(
   }
 }
 
+const API_UNAUTHORIZED_RE = /^API 401(?:\b|:)/;
+
+export function isUnauthorizedApiError(error: unknown): boolean {
+  if (error instanceof AccessEndpointHttpError) {
+    return false;
+  }
+  return error instanceof Error && API_UNAUTHORIZED_RE.test(error.message);
+}
+
 export function isResultReadinessTerminalError(error: unknown): boolean {
   return (
-    error instanceof Error &&
-    (error.message.includes("failed readiness") ||
-      error.message.includes("readiness is blocked"))
+    isUnauthorizedApiError(error) ||
+    attachedDeployFailureReason(error) === "session-expired" ||
+    (error instanceof Error &&
+      (error.message.includes("failed readiness") ||
+        error.message.includes("readiness is blocked")))
   );
 }
 
@@ -631,6 +646,14 @@ export async function observeDeploymentResultCardReadiness(input: {
   } catch (error) {
     if (input.signal?.aborted) {
       throw input.signal.reason instanceof Error ? input.signal.reason : error;
+    }
+    if (isUnauthorizedApiError(error)) {
+      attachDeployFailureDetails(error, {
+        httpStatus: 401,
+        reason: "session-expired",
+        stage: "readiness",
+      });
+      throw error;
     }
     const latestStatus = waitingForResultObservationStatus(input.card, error, {
       surfaceObservationError: input.surfaceObservationError,

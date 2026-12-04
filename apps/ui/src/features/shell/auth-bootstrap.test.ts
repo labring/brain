@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { applySealosSdkHydration } from "./auth-bootstrap-core";
+import {
+  applySealosSdkHydration,
+  SEALOS_VISIBILITY_REFRESH_COOLDOWN_MS,
+  shouldRefreshSessionOnVisibilityChange,
+} from "./auth-bootstrap-core";
 
 describe("Sealos SDK bootstrap hydration", () => {
   test("applies desktop language even when session kubeconfig is empty", () => {
@@ -155,5 +159,51 @@ contexts:
     });
 
     assert.deepEqual(updates, []);
+  });
+
+  test("throttles background visibility session refreshes", () => {
+    assert.equal(
+      shouldRefreshSessionOnVisibilityChange({
+        lastSuccessAtMs: 100_000,
+        nowMs: 100_000 + SEALOS_VISIBILITY_REFRESH_COOLDOWN_MS - 1,
+        visibilityState: "visible",
+      }),
+      false
+    );
+    assert.equal(
+      shouldRefreshSessionOnVisibilityChange({
+        lastSuccessAtMs: 100_000,
+        nowMs: 100_000 + SEALOS_VISIBILITY_REFRESH_COOLDOWN_MS,
+        visibilityState: "visible",
+      }),
+      true
+    );
+    assert.equal(
+      shouldRefreshSessionOnVisibilityChange({
+        lastSuccessAtMs: 0,
+        nowMs: 1_000_000,
+        visibilityState: "hidden",
+      }),
+      false
+    );
+  });
+
+  test("preserves existing language when background refresh omits language", () => {
+    const languages: string[] = [];
+    const kubeconfigs: string[] = [];
+
+    applySealosSdkHydration({
+      language: null,
+      session: { kubeconfig: "apiVersion: v1\n# rotated", user: { id: "u1" } },
+      setDesktopLanguage: (lang) => languages.push(lang),
+      setDesktopUserAvatar: () => undefined,
+      setDesktopUserId: () => undefined,
+      setDesktopUserName: () => undefined,
+      setKubeconfig: (kc) => kubeconfigs.push(kc),
+      setNamespace: () => undefined,
+    });
+
+    assert.deepEqual(languages, []);
+    assert.deepEqual(kubeconfigs, ["apiVersion: v1\n# rotated"]);
   });
 });

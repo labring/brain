@@ -200,6 +200,7 @@ export type DeployTaskFailureReason =
   | "interrupted"
   | "timeout"
   | "never-started"
+  | "session-expired"
   | "runner-error"
   | "cancelled"
   | "unknown";

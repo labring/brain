@@ -1,7 +1,11 @@
 import { posix as path } from "node:path";
 import { z } from "zod";
 
-import { routingDomainFromKubeconfig } from "@/lib/kubeconfig-routing-domain";
+import {
+  isNonRoutableHost,
+  routingDomainFromEnv,
+  routingDomainFromKubeconfig,
+} from "@/lib/kubeconfig-routing-domain";
 
 export const MANAGED_DEPLOYMENT_FIXED_INPUT_ROOT = "/run/sealai/deployment";
 export const MANAGED_DEPLOYMENT_LABELS_PATH = `${MANAGED_DEPLOYMENT_FIXED_INPUT_ROOT}/labels.json`;
@@ -208,21 +212,20 @@ export function buildManagedDeploymentLabelsWriteCommand(): string {
   });
 }
 
-const IN_CLUSTER_HOST_RE = /\.svc(?:\.cluster\.local)?$/i;
-
 /**
  * The Template API lives at `template.<cloud domain>`, where the cloud domain
- * is the host of Brain's request kubeconfig server — not `AP_USER_DOMAIN`,
+ * is the routable domain of Brain's request kubeconfig — not `AP_USER_DOMAIN`,
  * which may be a distinct user-facing AP domain. The kubeconfig the Devbox
  * `kubeAccess` mount injects points at `kubernetes.default.svc`, so the skill
- * cannot derive the region from it and Brain must pass it explicitly. An
- * in-cluster host yields no region rather than a dead `template.*.svc` URL.
+ * cannot derive the region from it and Brain must pass it explicitly. Non-routable
+ * hosts yield no region unless a cluster domain env var supplies it.
  */
 export function managedDeploymentRegionEnv(
   kubeconfig: string
 ): Record<string, string> {
-  const domain = routingDomainFromKubeconfig(kubeconfig);
-  if (domain === "" || IN_CLUSTER_HOST_RE.test(domain)) {
+  const domain =
+    routingDomainFromKubeconfig(kubeconfig) || routingDomainFromEnv();
+  if (domain === "" || isNonRoutableHost(domain)) {
     return {};
   }
   return {

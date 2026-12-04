@@ -1,5 +1,6 @@
 import "server-only";
 
+import { refreshActiveDeployTaskKubeconfigForNamespace } from "@/features/deploy/task/engine/runtime";
 import { decodeKubeconfig } from "@/lib/kubeconfig";
 import {
   encodedKubeconfigFromRequest,
@@ -38,6 +39,15 @@ export async function resolveDeployTaskRequestNamespace(input: {
       ok: false,
       status: namespaceResolved.status,
     };
+  }
+
+  const trimmedEncoded = input.encodedKubeconfig?.trim() ?? "";
+  if (trimmedEncoded !== "") {
+    refreshActiveDeployTaskKubeconfigForNamespace({
+      encodedKubeconfig: trimmedEncoded,
+      kubeconfig,
+      namespace: namespaceResolved.namespace,
+    });
   }
 
   const workspaceActor = workspaceActorFromAuthorizedKubeconfig(kubeconfig);

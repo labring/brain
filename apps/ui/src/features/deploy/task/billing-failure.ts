@@ -36,6 +36,7 @@ export interface BillingFailureOverride {
 const PROVEN_ELSEWHERE: ReadonlySet<DeployTaskFailureReason> = new Set([
   "cancelled",
   "interrupted",
+  "session-expired",
   "github-authentication",
   "repository-clone-failed",
   "deploy-configuration-invalid",

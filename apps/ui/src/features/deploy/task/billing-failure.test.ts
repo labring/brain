@@ -234,6 +234,8 @@ describe("resolveBillingFailureOverride", () => {
   it("never rewrites a failure whose cause is already proven elsewhere", () => {
     for (const reason of [
       "cancelled",
+      "interrupted",
+      "session-expired",
       "github-authentication",
       "repository-clone-failed",
       "deploy-configuration-invalid",
