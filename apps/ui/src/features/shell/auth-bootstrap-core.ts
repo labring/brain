@@ -1,5 +1,21 @@
 import { namespaceFromKubeconfigText } from "@/lib/kubeconfig-namespace-core";
 
+export const SEALOS_SESSION_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
+export const SEALOS_VISIBILITY_REFRESH_COOLDOWN_MS = 60_000;
+
+export function shouldRefreshSessionOnVisibilityChange(input: {
+  lastSuccessAtMs: number;
+  nowMs: number;
+  visibilityState: DocumentVisibilityState | string;
+}): boolean {
+  if (input.visibilityState !== "visible") {
+    return false;
+  }
+  return (
+    input.nowMs - input.lastSuccessAtMs >= SEALOS_VISIBILITY_REFRESH_COOLDOWN_MS
+  );
+}
+
 export function applySealosSdkHydration(input: {
   language: { lng: string } | null;
   session: {

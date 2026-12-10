@@ -1,4 +1,5 @@
 import type { SettingsOwnerTarget } from "@/features/panes/target-identity";
+import { stableKubeconfigIdentity } from "@/lib/kubeconfig-stable-identity";
 import type { PendingSettingsOwnerIdentity } from "./pending-settings-updates";
 
 function stableClusterFingerprint(value: string): string {
@@ -27,7 +28,9 @@ export function settingsOwnerIdentity({
   }
   const observedUid = target.observedUid?.trim();
   return {
-    clusterFingerprint: stableClusterFingerprint(kubeconfig?.trim() ?? ""),
+    clusterFingerprint: stableClusterFingerprint(
+      stableKubeconfigIdentity(kubeconfig ?? "")
+    ),
     kind: settingsOwnerKind(target),
     name: target.name,
     namespace: target.namespace,

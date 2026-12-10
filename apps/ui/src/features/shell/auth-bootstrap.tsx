@@ -8,7 +8,11 @@ import { useEffect } from "react";
 import { configureBrainAnalyticsTransport } from "@/features/analytics/brain-analytics-transport";
 import { scheduleChatDevboxWarmup } from "@/features/chat/devbox/devbox.actions";
 import { readMarketingAttribution } from "@/features/marketing/attribution-client";
-import { applySealosSdkHydration } from "@/features/shell/auth-bootstrap-core";
+import {
+  applySealosSdkHydration,
+  SEALOS_SESSION_REFRESH_INTERVAL_MS,
+  shouldRefreshSessionOnVisibilityChange,
+} from "@/features/shell/auth-bootstrap-core";
 import {
   appTokenAtom,
   desktopLanguageAtom,
@@ -113,32 +117,58 @@ export function SealosSdkBootstrap() {
         });
     }
     let unsubscribeLanguage: (() => void) | undefined;
+    let inFlightHydration: Promise<void> | null = null;
+    let lastSessionHydratedAtMs = 0;
 
-    const hydrate = async () => {
+    const setIfChanged =
+      (
+        setter: (update: string | ((prev: string) => string)) => void
+      ): ((next: string) => void) =>
+      (next: string) => {
+        setter((prev) => (prev === next ? prev : next));
+      };
+
+    const runHydration = async (includeLanguage: boolean): Promise<void> => {
       try {
         const [session, language] = await Promise.all([
           sealosApp.getSession().catch(() => null),
-          sealosApp.getLanguage().catch(() => null),
+          includeLanguage
+            ? sealosApp.getLanguage().catch(() => null)
+            : Promise.resolve(null),
         ]);
         if (cancelled) {
           return;
         }
+        if (session?.kubeconfig?.trim()) {
+          lastSessionHydratedAtMs = Date.now();
+        }
         applySealosSdkHydration({
           language,
           session,
-          setAppToken,
-          setDesktopLanguage,
-          setDesktopUserAvatar,
-          setDesktopUserId,
-          setDesktopUserName,
-          setKubeconfig,
-          setNamespace,
+          setAppToken: setIfChanged(setAppToken),
+          setDesktopLanguage: setIfChanged(setDesktopLanguage),
+          setDesktopUserAvatar: setIfChanged(setDesktopUserAvatar),
+          setDesktopUserId: setIfChanged(setDesktopUserId),
+          setDesktopUserName: setIfChanged(setDesktopUserName),
+          setKubeconfig: setIfChanged(setKubeconfig),
+          setNamespace: setIfChanged(setNamespace),
         });
       } catch (e: unknown) {
         if (!cancelled) {
           console.warn("[SealosSdkBootstrap] session hydrate failed:", e);
         }
+      } finally {
+        inFlightHydration = null;
       }
+    };
+
+    const hydrate = (options: { includeLanguage: boolean }): Promise<void> => {
+      if (inFlightHydration != null) {
+        return inFlightHydration;
+      }
+      const run = runHydration(options.includeLanguage);
+      inFlightHydration = run;
+      return run;
     };
 
     unsubscribeLanguage = sealosApp.addAppEventListen(
@@ -151,10 +181,42 @@ export function SealosSdkBootstrap() {
       }
     );
 
-    hydrate().catch(() => undefined);
+    hydrate({ includeLanguage: true }).catch(() => undefined);
+
+    const isIframe = window.parent !== window;
+    const refreshInterval = isIframe
+      ? window.setInterval(() => {
+          hydrate({ includeLanguage: false }).catch(() => undefined);
+        }, SEALOS_SESSION_REFRESH_INTERVAL_MS)
+      : undefined;
+
+    const handleVisibilityChange = () => {
+      if (
+        isIframe &&
+        shouldRefreshSessionOnVisibilityChange({
+          lastSuccessAtMs: lastSessionHydratedAtMs,
+          nowMs: Date.now(),
+          visibilityState: document.visibilityState,
+        })
+      ) {
+        hydrate({ includeLanguage: false }).catch(() => undefined);
+      }
+    };
+    if (isIframe && typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
 
     return () => {
       cancelled = true;
+      if (refreshInterval !== undefined) {
+        window.clearInterval(refreshInterval);
+      }
+      if (isIframe && typeof document !== "undefined") {
+        document.removeEventListener(
+          "visibilitychange",
+          handleVisibilityChange
+        );
+      }
       unsubscribeLanguage?.();
       cleanup?.();
     };

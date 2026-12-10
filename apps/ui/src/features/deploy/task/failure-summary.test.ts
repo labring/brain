@@ -153,6 +153,7 @@ describe("deploymentFailureReason", () => {
       "readiness-timeout": "didn't become ready",
       "repository-clone-failed": "could not be cloned",
       "runner-error": "internal error",
+      "session-expired": "session expired",
       "subscription-expired": "expired subscription",
       timeout: "maximum run time",
       unknown: "unknown reason",

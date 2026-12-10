@@ -6,7 +6,10 @@ import {
 } from "@/features/billing/server/authorized-proxy";
 import { BILLING_ROUTES } from "@/features/billing/server/billing-route-table";
 import { decodeKubeconfig } from "@/lib/kubeconfig";
-import { routingDomainFromKubeconfig } from "@/lib/kubeconfig-routing-domain";
+import {
+  routingDomainFromEnv,
+  routingDomainFromKubeconfig,
+} from "@/lib/kubeconfig-routing-domain";
 
 function addBrainReturnUrl(
   data: unknown,
@@ -14,7 +17,8 @@ function addBrainReturnUrl(
 ) {
   const cardRequest = billingWorkspaceRequestSchema.parse(data);
   const kubeconfig = decodeKubeconfig(context.encodedKubeconfig);
-  const desktopDomain = routingDomainFromKubeconfig(kubeconfig ?? "");
+  const desktopDomain =
+    routingDomainFromKubeconfig(kubeconfig ?? "") || routingDomainFromEnv();
   if (desktopDomain === "") {
     throw new BillingProxyRequestError(
       "Billing desktop origin is unavailable."
